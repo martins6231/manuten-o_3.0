@@ -1,585 +1,503 @@
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import pandas as pd
+from plotly.subplots import make_subplots
 import streamlit as st
-from utils.i18n import get_translation
 
-@st.cache_data
-def create_pareto_chart(pareto, language='pt'):
-    """Create a Pareto chart with Plotly."""
-    t = get_translation(language)
-    
-    if pareto.empty:
-        return None
-    
-    # Convert durations to hours
-    pareto_hours = pareto.apply(lambda x: x.total_seconds() / 3600)
-    
-    fig = px.bar(
-        x=pareto_hours.index,
-        y=pareto_hours.values,
-        labels={'x': t('stoppage_cause'), 'y': t('total_duration_hours')},
-        title=t('pareto_stoppages_title'),
-        color_discrete_sequence=['#3498db'],
-        text=pareto_hours.values.round(1)
-    )
-    
-    fig.update_traces(
-        texttemplate='%{text}h',
-        textposition='outside',
-        width=0.7,
-        marker_line_width=1,
-        marker_line_color='rgba(0,0,0,0.1)'
-    )
-    
+from utils.data_processing import format_minutes_as_hm
+
+
+def _base_layout(fig: go.Figure, title: str, height: int = 400) -> go.Figure:
     fig.update_layout(
-        xaxis_tickangle=-45,
-        autosize=True,
-        margin=dict(l=50, r=50, t=80, b=100),
-        plot_bgcolor='rgba(0,0,0,0)',
-        yaxis_title=t('total_duration_hours'),
-        xaxis_title=t('stoppage_cause'),
-        hoverlabel=dict(
-            bgcolor="white",
-            font_size=12,
-            font_family="Arial"
-        ),
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        },
-        showlegend=False
+        title={"text": title, "x": 0.5, "xanchor": "center", "y": 0.95},
+        plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="rgba(0,0,0,0)",
+        height=height,
+        margin=dict(l=40, r=40, t=70, b=60),
+        font=dict(family="Inter, Arial, sans-serif", size=12, color="#2c3e50"),
     )
-    
     return fig
 
-@st.cache_data
-def create_area_pie_chart(area_index, language='pt'):
-    """Create a pie chart for responsible areas with Plotly."""
-    t = get_translation(language)
-    
-    if area_index.empty:
-        return None
-    
-    fig = px.pie(
-        values=area_index.values,
-        names=area_index.index,
-        title=t('stoppages_by_area_title'),
-        color_discrete_sequence=px.colors.qualitative.Set3,
-        hole=0.4
-    )
-    
-    fig.update_traces(
-        textposition='inside',
-        textinfo='percent+label',
-        marker=dict(line=dict(color='#FFFFFF', width=2)),
-        pull=[0.05 if i == area_index.values.argmax() else 0 for i in range(len(area_index))],
-        textfont_size=12
-    )
-    
-    fig.update_layout(
-        autosize=True,
-        margin=dict(l=20, r=20, t=80, b=20),
-        legend=dict(
+
+@st.cache_data(show_spinner=False)
+def create_oee_waterfall_chart(waterfall: dict) -> go.Figure:
+    """Cria gráfico horizontal da cascata de tempos (A -> C -> E -> G -> I -> M)."""
+    stages = [
+        ("A - Tempo Total", waterfall["A_total_min"], "#b7d1be"),
+        ("C - Tempo Disponível", waterfall["C_disponivel_min"], "#8fb996"),
+        ("E - Tempo Utilizado", waterfall["E_utilizada_min"], "#659b6e"),
+        ("G - Tempo Produtivo", waterfall["G_produtiva_min"], "#3a7d44"),
+        ("I - Tempo de Envase", waterfall["I_envase_min"], "#1e9e1e"),
+        ("M - Prod. Líquida", waterfall["M_prod_liquida_min"], "#0b5d1e"),
+    ]
+    labels = [s[0] for s in stages][::-1]
+    values = [s[1] for s in stages][::-1]
+    colors = [s[2] for s in stages][::-1]
+    texts = [f"{v:,.0f} min ({format_minutes_as_hm(v)})" for v in values]
+
+    fig = go.Figure(
+        go.Bar(
+            y=labels,
+            x=values,
             orientation="h",
-            yanchor="bottom",
-            y=-0.2,
-            xanchor="center",
-            x=0.5
-        ),
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        }
+            marker_color=colors,
+            text=texts,
+            textposition="auto",
+            hovertemplate="<b>%{y}</b><br>%{x:,.1f} min<extra></extra>",
+        )
     )
-    
+    _base_layout(fig, "Cascata de Tempos — Base da Eficiência (M / G)", height=360)
+    fig.update_xaxes(title="Tempo (minutos)", showgrid=True, gridcolor="#eef0f2")
+    fig.update_yaxes(title="")
     return fig
 
-@st.cache_data
-def create_occurrences_chart(occurrences, language='pt'):
-    """Create a line chart for monthly occurrences with Plotly."""
-    t = get_translation(language)
-    
-    if occurrences.empty or len(occurrences) <= 1:
+
+@st.cache_data(show_spinner=False)
+def create_pareto_chart(pareto_df: pd.DataFrame) -> go.Figure | None:
+    """Cria gráfico de Pareto 80/20 real (barras em minutos + curva % acumulada)."""
+    if pareto_df.empty:
         return None
-    
-    fig = px.line(
-        x=occurrences.index,
-        y=occurrences.values,
-        markers=True,
-        labels={'x': t('month'), 'y': t('number_of_stoppages')},
-        title=t('stoppages_by_month_title'),
-        color_discrete_sequence=['#2ecc71']
+
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+
+    fig.add_trace(
+        go.Bar(
+            x=pareto_df["Parada"],
+            y=pareto_df["Duracao_Min"],
+            name="Duração (min)",
+            marker_color="#2a9d8f",
+            text=pareto_df["Duracao_Min"].round(0).astype(int).astype(str) + " min",
+            textposition="outside",
+            hovertemplate="<b>%{x}</b><br>Tempo: %{y:,.1f} min<extra></extra>",
+        ),
+        secondary_y=False,
     )
-    
-    # Add area under the line
+
     fig.add_trace(
         go.Scatter(
-            x=occurrences.index,
-            y=occurrences.values,
-            fill='tozeroy',
-            fillcolor='rgba(46, 204, 113, 0.2)',
-            line=dict(color='rgba(46, 204, 113, 0)'),
-            showlegend=False
-        )
+            x=pareto_df["Parada"],
+            y=pareto_df["Pct_Acumulada"],
+            name="% Acumulada",
+            mode="lines+markers",
+            line=dict(color="#e76f51", width=3),
+            marker=dict(size=7, color="#e76f51"),
+            hovertemplate="<b>%{x}</b><br>Acumulado: %{y:.1f}%<extra></extra>",
+        ),
+        secondary_y=True,
     )
-    
-    # Update line and markers
-    fig.update_traces(
-        line=dict(width=3),
-        marker=dict(size=8, line=dict(width=2, color='white')),
-        selector=dict(mode='lines+markers')
+
+    # Linha de referência 80%
+    fig.add_hline(
+        y=80,
+        line_dash="dash",
+        line_color="#6c757d",
+        annotation_text="80%",
+        annotation_position="top left",
+        secondary_y=True,
     )
-    
-    # Add values above points
-    for i, v in enumerate(occurrences):
-        fig.add_annotation(
-            x=occurrences.index[i],
-            y=v,
-            text=str(v),
-            showarrow=False,
-            yshift=10,
-            font=dict(color="#2c3e50")
-        )
-    
+
+    _base_layout(fig, "Pareto 80/20 — Principais Causas de Parada (min)", height=440)
+    fig.update_xaxes(tickangle=-35, title="Causa da Parada")
+    fig.update_yaxes(title_text="Duração Total (min)", secondary_y=False, showgrid=True, gridcolor="#eef0f2")
+    fig.update_yaxes(title_text="% Acumulada", range=[0, 108], secondary_y=True, showgrid=False)
     fig.update_layout(
-        xaxis_tickangle=-45,
-        autosize=True,
-        margin=dict(l=50, r=50, t=80, b=100),
-        plot_bgcolor='rgba(0,0,0,0)',
-        yaxis_title=t('number_of_stoppages'),
-        xaxis_title=t('month'),
-        hovermode="x unified",
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        },
-        showlegend=False
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        margin=dict(l=50, r=50, t=80, b=110),
     )
-    
     return fig
 
-@st.cache_data
-def create_monthly_duration_chart(monthly_duration, language='pt'):
-    """Create a line chart for total stoppage duration by month."""
-    t = get_translation(language)
-    
-    if monthly_duration.empty or len(monthly_duration) <= 1:
+
+@st.cache_data(show_spinner=False)
+def create_area_pie_chart(area_pct: pd.Series) -> go.Figure | None:
+    """Gráfico de rosca de ocorrências por área responsável."""
+    if area_pct.empty:
         return None
-    
-    # Convert durations to hours
-    duration_hours = monthly_duration.apply(lambda x: x.total_seconds() / 3600)
-    
-    fig = px.line(
-        x=duration_hours.index,
-        y=duration_hours.values,
-        markers=True,
-        labels={'x': t('month'), 'y': t('total_duration_hours')},
-        title=t('total_duration_by_month_title'),
-        color_discrete_sequence=['#e74c3c']
+
+    fig = px.pie(
+        values=area_pct.values,
+        names=area_pct.index,
+        hole=0.45,
+        color_discrete_sequence=px.colors.qualitative.Set2,
     )
-    
-    # Add area under the line
+    fig.update_traces(
+        textposition="inside",
+        textinfo="percent+label",
+        marker=dict(line=dict(color="#FFFFFF", width=2)),
+    )
+    _base_layout(fig, "Participação de Paradas por Área (% Ocorrências)", height=420)
+    fig.update_layout(
+        legend=dict(orientation="h", yanchor="bottom", y=-0.18, xanchor="center", x=0.5)
+    )
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def create_occurrences_chart(monthly_df: pd.DataFrame) -> go.Figure | None:
+    """Evolução mensal da quantidade de paradas."""
+    if monthly_df.empty or len(monthly_df) <= 1:
+        return None
+
+    fig = go.Figure()
     fig.add_trace(
         go.Scatter(
-            x=duration_hours.index,
-            y=duration_hours.values,
-            fill='tozeroy',
-            fillcolor='rgba(231, 76, 60, 0.2)',
-            line=dict(color='rgba(231, 76, 60, 0)'),
-            showlegend=False
+            x=monthly_df["Ano-Mês"],
+            y=monthly_df["Ocorrencias"],
+            mode="lines+markers+text",
+            text=monthly_df["Ocorrencias"].astype(str),
+            textposition="top center",
+            fill="tozeroy",
+            fillcolor="rgba(42, 157, 143, 0.15)",
+            line=dict(color="#2a9d8f", width=3),
+            marker=dict(size=8, line=dict(width=2, color="white")),
+            hovertemplate="<b>%{x}</b><br>Paradas: %{y}<extra></extra>",
         )
     )
-    
-    # Update line and markers
-    fig.update_traces(
-        line=dict(width=3),
-        marker=dict(size=8, line=dict(width=2, color='white')),
-        selector=dict(mode='lines+markers')
-    )
-    
-    # Add values above points
-    for i, v in enumerate(duration_hours):
-        fig.add_annotation(
-            x=duration_hours.index[i],
-            y=v,
-            text=f"{v:.1f}h",
-            showarrow=False,
-            yshift=10,
-            font=dict(color="#2c3e50")
+    _base_layout(fig, "Evolução Mensal — Número de Paradas", height=390)
+    fig.update_xaxes(title="Mês", tickangle=-35)
+    fig.update_yaxes(title="Ocorrências", showgrid=True, gridcolor="#eef0f2")
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def create_monthly_duration_chart(monthly_df: pd.DataFrame) -> go.Figure | None:
+    """Evolução mensal do tempo total parado em minutos."""
+    if monthly_df.empty or len(monthly_df) <= 1:
+        return None
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=monthly_df["Ano-Mês"],
+            y=monthly_df["Duracao_Min"],
+            mode="lines+markers+text",
+            text=monthly_df["Duracao_Min"].round(0).astype(int).astype(str) + " min",
+            textposition="top center",
+            fill="tozeroy",
+            fillcolor="rgba(231, 111, 81, 0.15)",
+            line=dict(color="#e76f51", width=3),
+            marker=dict(size=8, line=dict(width=2, color="white")),
+            hovertemplate="<b>%{x}</b><br>Tempo Parado: %{y:,.1f} min<extra></extra>",
         )
-    
-    fig.update_layout(
-        xaxis_tickangle=-45,
-        autosize=True,
-        margin=dict(l=50, r=50, t=80, b=100),
-        plot_bgcolor='rgba(0,0,0,0)',
-        yaxis_title=t('total_duration_hours'),
-        xaxis_title=t('month'),
-        hovermode="x unified",
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        },
-        showlegend=False
     )
-    
+    _base_layout(fig, "Evolução Mensal — Tempo Total de Paradas (min)", height=390)
+    fig.update_xaxes(title="Mês", tickangle=-35)
+    fig.update_yaxes(title="Duração Total (min)", showgrid=True, gridcolor="#eef0f2")
     return fig
 
-@st.cache_data
-def create_area_time_chart(area_time, language='pt'):
-    """Create a horizontal bar chart for time by area with Plotly."""
-    t = get_translation(language)
-    
-    if area_time.empty:
+
+@st.cache_data(show_spinner=False)
+def create_area_time_chart(area_time_min: pd.Series) -> go.Figure | None:
+    """Tempo total de paradas por área em minutos."""
+    if area_time_min.empty:
         return None
-    
-    # Convert durations to hours
-    area_time_hours = area_time.apply(lambda x: x.total_seconds() / 3600)
-    
-    # Sort data for better visualization
-    area_time_hours = area_time_hours.sort_values(ascending=True)
-    
+
+    sorted_s = area_time_min.sort_values(ascending=True)
     fig = px.bar(
-        y=area_time_hours.index,
-        x=area_time_hours.values,
-        orientation='h',
-        labels={'y': t('responsible_area'), 'x': t('total_duration_hours')},
-        title=t('total_time_by_area_title'),
-        color_discrete_sequence=['#e74c3c'],
-        text=area_time_hours.values.round(1)
+        y=sorted_s.index,
+        x=sorted_s.values,
+        orientation="h",
+        color_discrete_sequence=["#e76f51"],
+        text=[f"{v:,.0f} min" for v in sorted_s.values],
     )
-    
-    fig.update_traces(
-        texttemplate='%{text}h',
-        textposition='outside',
-        width=0.7,
-        marker_line_width=1,
-        marker_line_color='rgba(0,0,0,0.1)'
-    )
-    
-    fig.update_layout(
-        autosize=True,
-        margin=dict(l=50, r=50, t=80, b=50),
-        plot_bgcolor='rgba(0,0,0,0)',
-        xaxis_title=t('total_duration_hours'),
-        yaxis_title=t('responsible_area'),
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        },
-        showlegend=False
-    )
-    
+    fig.update_traces(textposition="outside", hovertemplate="<b>%{y}</b><br>%{x:,.1f} min<extra></extra>")
+    _base_layout(fig, "Tempo Total de Paradas por Área (min)", height=420)
+    fig.update_xaxes(title="Duração Total (min)", showgrid=True, gridcolor="#eef0f2")
+    fig.update_yaxes(title="Área Responsável")
     return fig
 
-@st.cache_data
-def create_critical_stoppages_chart(top_critical, language='pt'):
-    """Create a horizontal bar chart for critical stoppages with Plotly."""
-    t = get_translation(language)
-    
-    if top_critical.empty:
-        return None
-    
-    # Convert durations to hours
-    top_critical_hours = top_critical.apply(lambda x: x.total_seconds() / 3600)
-    
-    # Sort data for better visualization
-    top_critical_hours = top_critical_hours.sort_values(ascending=True)
-    
-    fig = px.bar(
-        y=top_critical_hours.index,
-        x=top_critical_hours.values,
-        orientation='h',
-        labels={'y': t('stoppage_type'), 'x': t('total_duration_hours')},
-        title=t('critical_stoppages_title'),
-        color_discrete_sequence=['#9b59b6'],
-        text=top_critical_hours.values.round(1)
-    )
-    
-    fig.update_traces(
-        texttemplate='%{text}h',
-        textposition='outside',
-        width=0.7,
-        marker_line_width=1,
-        marker_line_color='rgba(0,0,0,0.1)'
-    )
-    
-    fig.update_layout(
-        autosize=True,
-        margin=dict(l=50, r=50, t=80, b=50),
-        plot_bgcolor='rgba(0,0,0,0)',
-        xaxis_title=t('total_duration_hours'),
-        yaxis_title=t('stoppage_type'),
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        },
-        showlegend=False
-    )
-    
-    return fig
 
-@st.cache_data
-def create_critical_areas_pie_chart(critical_stoppages, language='pt'):
-    """Create a pie chart for responsible areas for critical stoppages."""
-    t = get_translation(language)
-    
-    if 'Área Responsável' not in critical_stoppages.columns or critical_stoppages.empty:
-        return None
-    
-    critical_areas = critical_stoppages['Área Responsável'].value_counts()
-    
-    fig = px.pie(
-        values=critical_areas.values,
-        names=critical_areas.index,
-        title=t('critical_stoppages_by_area_title'),
-        color_discrete_sequence=px.colors.qualitative.Set3,
-        hole=0.4
-    )
-    
-    fig.update_traces(
-        textposition='inside',
-        textinfo='percent+label',
-        marker=dict(line=dict(color='#FFFFFF', width=2)),
-        textfont_size=12
-    )
-    
-    fig.update_layout(
-        autosize=True,
-        margin=dict(l=20, r=20, t=80, b=20),
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=-0.2,
-            xanchor="center",
-            x=0.5
-        ),
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        }
-    )
-    
-    return fig
-
-@st.cache_data
-def create_duration_distribution_chart(df, language='pt'):
-    """Create a histogram of the distribution of stoppage durations."""
-    t = get_translation(language)
-    
+@st.cache_data(show_spinner=False)
+def create_duration_distribution_chart(df: pd.DataFrame) -> go.Figure | None:
+    """Histograma da distribuição das durações de parada em minutos."""
     if df.empty:
         return None
-    
-    # Convert durations to minutes for better visualization
-    durations_minutes = df['Duração'].apply(lambda x: x.total_seconds() / 60)
-    
+
     fig = px.histogram(
-        x=durations_minutes,
-        nbins=20,
-        labels={'x': t('duration_minutes'), 'y': t('frequency')},
-        title=t('duration_distribution_title'),
-        color_discrete_sequence=['#1abc9c']
+        df,
+        x="Duracao_Min",
+        nbins=25,
+        color_discrete_sequence=["#3498db"],
     )
-    
-    fig.update_traces(
-        marker_line_width=1,
-        marker_line_color='rgba(0,0,0,0.1)',
-        opacity=0.8
-    )
-    
-    fig.update_layout(
-        autosize=True,
-        margin=dict(l=50, r=50, t=80, b=50),
-        plot_bgcolor='rgba(0,0,0,0)',
-        xaxis_title=t('duration_minutes'),
-        yaxis_title=t('frequency'),
-        bargap=0.1,
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        },
-        showlegend=False
-    )
-    
+    fig.update_traces(marker_line_width=1, marker_line_color="white", opacity=0.85)
+    _base_layout(fig, "Distribuição da Duração das Paradas (min)", height=420)
+    fig.update_xaxes(title="Duração (minutos)")
+    fig.update_yaxes(title="Frequência", showgrid=True, gridcolor="#eef0f2")
     return fig
 
-@st.cache_data
-def create_comparison_gauge_chart(value1, value2, title, max_value=100, language='pt'):
-    """Create a gauge chart to compare two values."""
-    t = get_translation(language)
-    
-    diff = value2 - value1
-    pct_diff = (diff / value1) * 100 if value1 > 0 else 0
-    
-    # Determine color based on metric type
-    if title.lower() in ['availability', 'efficiency', 'mtbf', 'disponibilidade', 'eficiência']:
-        color = "#2ecc71" if diff > 0 else "#e74c3c"
-    else:
-        color = "#2ecc71" if diff < 0 else "#e74c3c"
-    
-    fig = go.Figure()
-    
-    # Add first period value as reference
-    fig.add_trace(go.Indicator(
-        mode="number",
-        value=value1,
-        title={"text": f"<span style='font-size:0.8em;color:gray'>{t('period')} 1</span>"},
-        domain={'row': 0, 'column': 0},
-        number={'suffix': '%' if max_value == 100 else 'h', 'font': {'size': 20, 'color': 'gray'}},
-    ))
-    
-    # Add gauge for current period
-    fig.add_trace(go.Indicator(
-        mode="gauge+number+delta",
-        value=value2,
-        title={"text": f"<span style='font-size:1em'>{title}</span><br><span style='font-size:0.8em;color:gray'>{t('period')} 2</span>"},
-        delta={'reference': value1, 'relative': True, 'valueformat': '.1f%'},
-        gauge={
-            'axis': {'range': [None, max_value], 'tickwidth': 1, 'tickcolor': "darkblue"},
-            'bar': {'color': color},
-            'bgcolor': "white",
-            'borderwidth': 2,
-            'bordercolor': "gray",
-            'steps': [
-                {'range': [0, max_value/3], 'color': 'rgba(255, 0, 0, 0.1)'},
-                {'range': [max_value/3, 2*max_value/3], 'color': 'rgba(255, 255, 0, 0.1)'},
-                {'range': [2*max_value/3, max_value], 'color': 'rgba(0, 255, 0, 0.1)'}
-            ],
-        },
-        number={'suffix': '%' if max_value == 100 else 'h', 'font': {'size': 30}},
-        domain={'row': 0, 'column': 1}
-    ))
-    
+
+@st.cache_data(show_spinner=False)
+def create_critical_stoppages_chart(top_critical_min: pd.Series, minute_limit: float = 60.0) -> go.Figure | None:
+    """Top 10 paradas críticas em minutos."""
+    if top_critical_min.empty:
+        return None
+
+    sorted_s = top_critical_min.sort_values(ascending=True)
+    fig = px.bar(
+        y=sorted_s.index,
+        x=sorted_s.values,
+        orientation="h",
+        color_discrete_sequence=["#8e44ad"],
+        text=[f"{v:,.0f} min" for v in sorted_s.values],
+    )
+    fig.update_traces(textposition="outside", hovertemplate="<b>%{y}</b><br>%{x:,.1f} min<extra></extra>")
+    _base_layout(fig, f"Top 10 Paradas Críticas (> {minute_limit:.0f} min)", height=420)
+    fig.update_xaxes(title="Duração Total (min)", showgrid=True, gridcolor="#eef0f2")
+    fig.update_yaxes(title="Causa da Parada")
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def create_critical_areas_pie_chart(critical_df: pd.DataFrame) -> go.Figure | None:
+    """Distribuição das paradas críticas por área responsável."""
+    if critical_df.empty or "Área Responsável" not in critical_df.columns:
+        return None
+
+    counts = critical_df["Área Responsável"].value_counts()
+    fig = px.pie(
+        values=counts.values,
+        names=counts.index,
+        hole=0.45,
+        color_discrete_sequence=px.colors.qualitative.Set3,
+    )
+    fig.update_traces(
+        textposition="inside",
+        textinfo="percent+label",
+        marker=dict(line=dict(color="#FFFFFF", width=2)),
+    )
+    _base_layout(fig, "Paradas Críticas por Área (% Ocorrências)", height=420)
     fig.update_layout(
-        grid={'rows': 1, 'columns': 2, 'pattern': "independent"},
-        margin=dict(l=50, r=50, t=80, b=50),
-        height=250,
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
+        legend=dict(orientation="h", yanchor="bottom", y=-0.18, xanchor="center", x=0.5)
+    )
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def create_comparison_gauge_chart(value1: float, value2: float, title: str) -> go.Figure:
+    """Gauge comparativo de Eficiência (%) entre Período 1 e Período 2."""
+    diff = value2 - value1
+    bar_color = "#2ecc71" if diff >= 0 else "#e74c3c"
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Indicator(
+            mode="number",
+            value=value1,
+            title={"text": "<span style='font-size:0.9em;color:gray'>Período 1</span>"},
+            number={"suffix": "%", "valueformat": ".2f", "font": {"size": 26, "color": "#555"}},
+            domain={"row": 0, "column": 0},
+        )
+    )
+    fig.add_trace(
+        go.Indicator(
+            mode="gauge+number+delta",
+            value=value2,
+            title={
+                "text": f"<span style='font-size:1em'>{title}</span><br>"
+                "<span style='font-size:0.8em;color:gray'>Período 2</span>"
+            },
+            delta={
+                "reference": value1,
+                "relative": False,
+                "valueformat": "+.2f",
+                "suffix": "%",
+                "increasing": {"color": "#2ecc71"},
+                "decreasing": {"color": "#e74c3c"},
+            },
+            gauge={
+                "axis": {"range": [0, 100]},
+                "bar": {"color": bar_color},
+                "bgcolor": "white",
+                "steps": [
+                    {"range": [0, 65], "color": "rgba(231, 76, 60, 0.12)"},
+                    {"range": [65, 80], "color": "rgba(241, 196, 15, 0.15)"},
+                    {"range": [80, 100], "color": "rgba(46, 204, 113, 0.15)"},
+                ],
+            },
+            number={"suffix": "%", "valueformat": ".2f", "font": {"size": 28}},
+            domain={"row": 0, "column": 1},
+        )
+    )
+    fig.update_layout(
+        grid={"rows": 1, "columns": 2, "pattern": "independent"},
+        height=290,
+        margin=dict(l=20, r=30, t=60, b=20),
+        paper_bgcolor="rgba(0,0,0,0)",
+    )
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def create_comparative_bar_chart(
+    metric1: float | None,
+    metric2: float | None,
+    title: str,
+    unit: str = "",
+    higher_is_better: bool = False,
+) -> go.Figure | None:
+    """Gráfico de barras comparativo com cor condicional correta no Período 2."""
+    if metric1 is None and metric2 is None:
+        return None
+
+    v1 = 0.0 if metric1 is None else float(metric1)
+    v2 = 0.0 if metric2 is None else float(metric2)
+    diff = v2 - v1
+
+    if diff == 0:
+        p2_color = "#95a5a6"
+    elif (diff > 0 and higher_is_better) or (diff < 0 and not higher_is_better):
+        p2_color = "#2ecc71"
+    else:
+        p2_color = "#e74c3c"
+
+    labels = ["Período 1", "Período 2"]
+    suffix = f" {unit}" if unit else ""
+    fmt = lambda v, raw: "Sem falhas" if raw is None else (f"{v:,.1f}{suffix}" if unit else f"{int(round(v))}")
+
+    df_plot = pd.DataFrame(
+        {
+            "Período": labels,
+            "Valor": [v1, v2],
+            "Texto": [fmt(v1, metric1), fmt(v2, metric2)],
         }
     )
-    
-    return fig
 
-@st.cache_data
-def create_comparative_bar_chart(metric1, metric2, title, language='pt'):
-    """Create a comparative bar chart for two periods."""
-    t = get_translation(language)
-    
-    labels = [f"{t('period')} 1", f"{t('period')} 2"]
-    values = [metric1, metric2]
-    
-    diff = metric2 - metric1
-    pct_diff = (diff / metric1) * 100 if metric1 > 0 else 0
-    
-    # Determine color based on metric type
-    if title.lower() in ['availability', 'efficiency', 'mtbf', 'disponibilidade', 'eficiência']:
-        colors = ["#3498db", "#2ecc71" if diff > 0 else "#e74c3c"]
-    else:
-        colors = ["#3498db", "#2ecc71" if diff < 0 else "#e74c3c"]
-    
     fig = px.bar(
-        x=labels,
-        y=values,
-        text=[f"{v:.2f}" for v in values],
-        title=f"{title} {t('comparison')}",
-        color_discrete_sequence=colors
+        df_plot,
+        x="Período",
+        y="Valor",
+        color="Período",
+        text="Texto",
+        color_discrete_map={"Período 1": "#3498db", "Período 2": p2_color},
     )
-    
-    fig.update_traces(
-        textposition='outside',
-        textfont_size=14,
-        width=0.7,
-        marker_line_width=1,
-        marker_line_color='rgba(0,0,0,0.1)'
-    )
-    
-    # Add annotation showing the percent change
-    arrow = "⬆️" if diff > 0 else "⬇️"
-    annotation_text = f"{arrow} {abs(pct_diff):.1f}%"
-    
-    fig.add_annotation(
-        x=1, y=metric2,
-        text=annotation_text,
-        showarrow=False,
-        font=dict(size=16),
-        yshift=20
-    )
-    
-    fig.update_layout(
-        autosize=True,
-        margin=dict(l=50, r=50, t=80, b=50),
-        plot_bgcolor='rgba(0,0,0,0)',
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        },
-        showlegend=False
-    )
-    
+    fig.update_traces(textposition="outside", width=0.55)
+
+    if metric1 is not None and metric2 is not None and v1 > 0:
+        pct = (diff / v1) * 100.0
+        arrow = "▲" if diff > 0 else ("▼" if diff < 0 else "•")
+        fig.add_annotation(
+            x="Período 2",
+            y=v2,
+            text=f"<b>{arrow} {pct:+.1f}%</b>",
+            showarrow=False,
+            yshift=26,
+            font=dict(size=13, color=p2_color),
+        )
+
+    _base_layout(fig, f"Comparativo — {title}", height=320)
+    fig.update_layout(showlegend=False)
+    fig.update_yaxes(title=f"{title} ({unit})" if unit else title, showgrid=True, gridcolor="#eef0f2")
+    fig.update_xaxes(title="")
     return fig
 
-@st.cache_data
-def create_shifts_distribution_chart(shifts_data, language='pt'):
-    """Create a bar chart for shift distribution."""
-    t = get_translation(language)
-    
-    if shifts_data.empty:
+
+@st.cache_data(show_spinner=False)
+def create_machine_summary_chart(machine_summary: pd.DataFrame) -> go.Figure | None:
+    """Duração total em minutos por máquina."""
+    if len(machine_summary) <= 1:
         return None
-    
+
     fig = px.bar(
-        x=shifts_data.index,
-        y=shifts_data.values,
-        labels={'x': 'Turno', 'y': 'Número de Paradas'},
-        title='Distribuição de Paradas por Turno',
-        color_discrete_sequence=['#2ecc71'],
-        text=shifts_data.values
+        machine_summary,
+        x="Máquina",
+        y="Duração Total (min)",
+        color="Máquina",
+        text=machine_summary["Duração Total (min)"].round(0).astype(int).astype(str) + " min",
+        color_discrete_sequence=px.colors.qualitative.Set2,
     )
-    
-    fig.update_traces(
-        texttemplate='%{text:.0f}',
-        textposition='outside',
-        width=0.7,
-        marker_line_width=1,
-        marker_line_color='rgba(0,0,0,0.1)'
+    fig.update_traces(textposition="outside")
+    _base_layout(fig, "Tempo Total de Paradas por Máquina (min)", height=380)
+    fig.update_layout(showlegend=False)
+    fig.update_yaxes(showgrid=True, gridcolor="#eef0f2")
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def create_weekday_chart(weekday_df: pd.DataFrame) -> go.Figure | None:
+    """Distribuição de paradas por dia da semana (minutos e ocorrências)."""
+    if weekday_df.empty:
+        return None
+
+    fig = px.bar(
+        weekday_df,
+        x="Dia da Semana",
+        y="Duração Total (min)",
+        color="Dia da Semana",
+        text=weekday_df["Duração Total (min)"].round(0).astype(int).astype(str) + " min",
+        hover_data=["Ocorrências"],
+        color_discrete_sequence=px.colors.qualitative.Pastel,
     )
-    
+    fig.update_traces(textposition="outside")
+    _base_layout(fig, "Tempo de Parada por Dia da Semana (min)", height=380)
+    fig.update_layout(showlegend=False)
+    fig.update_yaxes(showgrid=True, gridcolor="#eef0f2")
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def create_hourly_chart(hourly_df: pd.DataFrame) -> go.Figure | None:
+    """Distribuição de paradas por hora do dia."""
+    if hourly_df.empty:
+        return None
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=hourly_df["Hora"],
+            y=hourly_df["Duração Total (min)"],
+            mode="lines+markers",
+            fill="tozeroy",
+            fillcolor="rgba(52, 152, 219, 0.15)",
+            line=dict(color="#3498db", width=3),
+            customdata=hourly_df["Ocorrências"],
+            hovertemplate="<b>%{x}:00</b><br>Tempo: %{y:,.1f} min<br>Ocorrências: %{customdata}<extra></extra>",
+        )
+    )
+    _base_layout(fig, "Tempo de Parada por Hora do Dia (min)", height=380)
+    fig.update_xaxes(
+        title="Hora do Dia",
+        tickmode="array",
+        tickvals=list(range(24)),
+        ticktext=[f"{h:02d}h" for h in range(24)],
+    )
+    fig.update_yaxes(title="Duração Total (min)", showgrid=True, gridcolor="#eef0f2")
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def create_shifts_distribution_chart(shifts_df: pd.DataFrame) -> go.Figure | None:
+    """Distribuição por turno exibindo duração em minutos e número de ocorrências."""
+    if shifts_df.empty:
+        return None
+
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    fig.add_trace(
+        go.Bar(
+            x=shifts_df["Turno"],
+            y=shifts_df["Duracao_Min"],
+            name="Duração (min)",
+            marker_color="#2a9d8f",
+            text=shifts_df["Duracao_Min"].round(0).astype(int).astype(str) + " min",
+            textposition="outside",
+        ),
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=shifts_df["Turno"],
+            y=shifts_df["Ocorrencias"],
+            name="Ocorrências",
+            mode="lines+markers+text",
+            text=shifts_df["Ocorrencias"].astype(int).astype(str),
+            textposition="top center",
+            line=dict(color="#e76f51", width=3),
+            marker=dict(size=9),
+        ),
+        secondary_y=True,
+    )
+    _base_layout(fig, "Distribuição por Turno — Minutos Parados e Ocorrências", height=390)
+    fig.update_yaxes(title_text="Duração Total (min)", secondary_y=False, showgrid=True, gridcolor="#eef0f2")
+    fig.update_yaxes(title_text="Ocorrências", secondary_y=True, showgrid=False)
     fig.update_layout(
-        xaxis_tickangle=0,
-        autosize=True,
-        margin=dict(l=50, r=50, t=80, b=50),
-        plot_bgcolor='rgba(0,0,0,0)',
-        yaxis_title='Número de Paradas',
-        xaxis_title='Turno',
-        title={
-            'y':0.95,
-            'x':0.5,
-            'xanchor': 'center',
-            'yanchor': 'top'
-        },
-        showlegend=False
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
     )
-    
     return fig
