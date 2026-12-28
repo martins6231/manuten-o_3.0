@@ -177,11 +177,15 @@ def display_comparison_results(comp: dict):
                 use_container_width=True,
             )
 
-    # Linha 3: Tempo Total de Paradas Corretivas (min)
+# Linha 3: Tempo Total de Paradas Corretivas (h)
     with st.container(border=True):
         st.plotly_chart(
             create_comparative_bar_chart(
-                down1, down2, "Tempo Total de Paradas Corretivas", unit="min", higher_is_better=False
+                down1 / 60.0,
+                down2 / 60.0,
+                "Tempo Total de Paradas Corretivas",
+                unit="h",
+                higher_is_better=False,
             ),
             use_container_width=True,
         )
